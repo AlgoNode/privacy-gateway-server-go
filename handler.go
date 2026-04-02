@@ -6,11 +6,12 @@ package main
 import (
 	"bytes"
 	"errors"
-	"io/ioutil"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"strconv"
+	"strings"
 
 	"github.com/chris-wood/ohttp-go"
 	"google.golang.org/protobuf/proto"
@@ -110,7 +111,7 @@ func (h DefaultEncapsulationHandler) Handle(outerRequest *http.Request, encapsul
 		return EncapsulationFail(EncapsulationError)
 	}
 
-	binaryResponse, err := h.appHandler.Handle(binaryRequest, metrics)
+	binaryResponse, err := h.appHandler.Handle(outerRequest, binaryRequest, metrics)
 	if err != nil {
 		return EncapsulationFail(err)
 	}
@@ -164,7 +165,7 @@ func (h MetadataEncapsulationHandler) Handle(outerRequest *http.Request, encapsu
 
 // AppContentHandler processes application-specific request content and produces response content.
 type AppContentHandler interface {
-	Handle(binaryRequest []byte, metrics Metrics) ([]byte, error)
+	Handle(outerRequest *http.Request, binaryRequest []byte, metrics Metrics) ([]byte, error)
 }
 
 // EchoAppHandler is an AppContentHandler that returns the application request as the response.
@@ -172,7 +173,7 @@ type EchoAppHandler struct {
 }
 
 // Handle returns the input request as the response.
-func (h EchoAppHandler) Handle(binaryRequest []byte, metrics Metrics) ([]byte, error) {
+func (h EchoAppHandler) Handle(outerRequest *http.Request, binaryRequest []byte, metrics Metrics) ([]byte, error) {
 	metrics.Fire(metricsResultSuccess)
 	return binaryRequest, nil
 }
@@ -202,7 +203,7 @@ func (h ProtoHTTPAppHandler) wrappedError(e error, metrics Metrics) ([]byte, err
 // translates the result into an equivalent http.Request object to be processed by the handler's HttpRequestHandler.
 // The http.Response result from the handler is then translated back into an equivalent protobuf-based HTTP
 // response and returned to the caller.
-func (h ProtoHTTPAppHandler) Handle(binaryRequest []byte, metrics Metrics) ([]byte, error) {
+func (h ProtoHTTPAppHandler) Handle(outerRequest *http.Request, binaryRequest []byte, metrics Metrics) ([]byte, error) {
 	req := &Request{}
 	if err := proto.Unmarshal(binaryRequest, req); err != nil {
 		metrics.Fire(metricsResultContentDecodingFailed)
@@ -213,6 +214,33 @@ func (h ProtoHTTPAppHandler) Handle(binaryRequest []byte, metrics Metrics) ([]by
 	if err != nil {
 		metrics.Fire(metricsResultRequestTranslationFailed)
 		return h.wrappedError(PayloadMarshallingError, metrics)
+	}
+
+	for key, values := range outerRequest.Header {
+		if httpRequest.Header.Get(key) == "" {
+			for _, v := range values {
+				httpRequest.Header.Add(key, v)
+			}
+		}
+	}
+	// Overwrite specific headers from outerRequest: named headers + X-* (excluding X-Forwarded-*)
+	headersToOverwrite := []string{"User-Agent", "Referer", "Accept-Language", "Cf-Ray", "Cf-Ipcountry"}
+	for _, key := range headersToOverwrite {
+		if vals, ok := outerRequest.Header[http.CanonicalHeaderKey(key)]; ok {
+			httpRequest.Header.Del(key)
+			for _, v := range vals {
+				httpRequest.Header.Add(key, v)
+			}
+		}
+	}
+	for key, vals := range outerRequest.Header {
+		lower := strings.ToLower(key)
+		if strings.HasPrefix(lower, "x-") && !strings.HasPrefix(lower, "x-forwarded") {
+			httpRequest.Header.Del(key)
+			for _, v := range vals {
+				httpRequest.Header.Add(key, v)
+			}
+		}
 	}
 
 	httpResponse, err := h.httpHandler.Handle(httpRequest, metrics)
@@ -251,7 +279,7 @@ func (h BinaryHTTPAppHandler) wrappedError(e error, metrics Metrics) ([]byte, er
 	status := payloadErrorToPayloadStatusCode(e)
 	resp := &http.Response{
 		StatusCode: status,
-		Body:       ioutil.NopCloser(bytes.NewBufferString(e.Error())),
+		Body:       io.NopCloser(bytes.NewBufferString(e.Error())),
 	}
 	binaryResponse := ohttp.CreateBinaryResponse(resp)
 	metrics.Fire(metricsPayloadStatusPrefix + strconv.Itoa(status))
@@ -262,11 +290,30 @@ func (h BinaryHTTPAppHandler) wrappedError(e error, metrics Metrics) ([]byte, er
 // translates the result into an equivalent http.Request object to be processed by the handler's HttpRequestHandler.
 // The http.Response result from the handler is then translated back into an equivalent binary HTTP
 // response and returned to the caller.
-func (h BinaryHTTPAppHandler) Handle(binaryRequest []byte, metrics Metrics) ([]byte, error) {
+func (h BinaryHTTPAppHandler) Handle(outerRequest *http.Request, binaryRequest []byte, metrics Metrics) ([]byte, error) {
 	req, err := ohttp.UnmarshalBinaryRequest(binaryRequest)
 	if err != nil {
 		metrics.Fire(metricsResultContentDecodingFailed)
 		return h.wrappedError(PayloadMarshallingError, metrics)
+	}
+
+	headersToOverwrite := []string{"User-Agent", "Referer", "Accept-Language", "Cf-Ray", "Cf-Ipcountry"}
+	for _, key := range headersToOverwrite {
+		if vals, ok := outerRequest.Header[http.CanonicalHeaderKey(key)]; ok {
+			req.Header.Del(key)
+			for _, v := range vals {
+				req.Header.Add(key, v)
+			}
+		}
+	}
+	for key, vals := range outerRequest.Header {
+		lower := strings.ToLower(key)
+		if strings.HasPrefix(lower, "x-") && !strings.HasPrefix(lower, "x-forwarded") {
+			req.Header.Del(key)
+			for _, v := range vals {
+				req.Header.Add(key, v)
+			}
+		}
 	}
 
 	resp, err := h.httpHandler.Handle(req, metrics)
