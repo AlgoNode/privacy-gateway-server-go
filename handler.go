@@ -10,8 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"os"
+	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/chris-wood/ohttp-go"
 	"google.golang.org/protobuf/proto"
@@ -94,6 +95,37 @@ type EncapsulationHandler interface {
 type DefaultEncapsulationHandler struct {
 	gateway    ohttp.Gateway
 	appHandler AppContentHandler
+}
+
+// gatewayUserAgent holds the User-Agent override from GATEWAY_USER_AGENT
+// ohttp-gw/1.0
+var gatewayUserAgent = os.Getenv(gatewayUserAgentVariable)
+
+// gatewayHdrsCopy holds a compiled regexp from GATEWAY_HEADERS_COPY env var.
+// The env var is treated as a regexp pattern matched against canonical header names.
+var gatewayHdrsCopy = func() *regexp.Regexp {
+	pat := os.Getenv(gatewayHeadersCopy)
+	if pat == "" {
+		return nil
+	}
+	return regexp.MustCompile(pat)
+}()
+
+func headersFixup(outerRequest *http.Request, req *http.Request) {
+	if gatewayHdrsCopy != nil {
+		for key, vals := range outerRequest.Header {
+			if gatewayHdrsCopy.MatchString(key) {
+				req.Header.Del(key)
+				for _, v := range vals {
+					req.Header.Add(key, v)
+				}
+			}
+		}
+	}
+	if gatewayUserAgent != "" {
+		req.Header.Del("User-Agent")
+		req.Header.Add("User-Agent", gatewayUserAgent)
+	}
 }
 
 // Handle attempts to decapsulate the incoming encapsulated request and, if successful, passes the
@@ -216,32 +248,7 @@ func (h ProtoHTTPAppHandler) Handle(outerRequest *http.Request, binaryRequest []
 		return h.wrappedError(PayloadMarshallingError, metrics)
 	}
 
-	for key, values := range outerRequest.Header {
-		if httpRequest.Header.Get(key) == "" {
-			for _, v := range values {
-				httpRequest.Header.Add(key, v)
-			}
-		}
-	}
-	// Overwrite specific headers from outerRequest: named headers + X-* (excluding X-Forwarded-*)
-	headersToOverwrite := []string{"User-Agent", "Referer", "Accept-Language", "Cf-Ray", "Cf-Ipcountry"}
-	for _, key := range headersToOverwrite {
-		if vals, ok := outerRequest.Header[http.CanonicalHeaderKey(key)]; ok {
-			httpRequest.Header.Del(key)
-			for _, v := range vals {
-				httpRequest.Header.Add(key, v)
-			}
-		}
-	}
-	for key, vals := range outerRequest.Header {
-		lower := strings.ToLower(key)
-		if strings.HasPrefix(lower, "x-") && !strings.HasPrefix(lower, "x-forwarded") {
-			httpRequest.Header.Del(key)
-			for _, v := range vals {
-				httpRequest.Header.Add(key, v)
-			}
-		}
-	}
+	headersFixup(outerRequest, httpRequest)
 
 	httpResponse, err := h.httpHandler.Handle(httpRequest, metrics)
 	if err != nil {
@@ -297,24 +304,7 @@ func (h BinaryHTTPAppHandler) Handle(outerRequest *http.Request, binaryRequest [
 		return h.wrappedError(PayloadMarshallingError, metrics)
 	}
 
-	headersToOverwrite := []string{"User-Agent", "Referer", "Accept-Language", "Cf-Ray", "Cf-Ipcountry"}
-	for _, key := range headersToOverwrite {
-		if vals, ok := outerRequest.Header[http.CanonicalHeaderKey(key)]; ok {
-			req.Header.Del(key)
-			for _, v := range vals {
-				req.Header.Add(key, v)
-			}
-		}
-	}
-	for key, vals := range outerRequest.Header {
-		lower := strings.ToLower(key)
-		if strings.HasPrefix(lower, "x-") && !strings.HasPrefix(lower, "x-forwarded") {
-			req.Header.Del(key)
-			for _, v := range vals {
-				req.Header.Add(key, v)
-			}
-		}
-	}
+	headersFixup(outerRequest, req)
 
 	resp, err := h.httpHandler.Handle(req, metrics)
 	if err != nil {

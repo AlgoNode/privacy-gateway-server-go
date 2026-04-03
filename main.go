@@ -63,6 +63,8 @@ const (
 	logFormatEnvironmentVariable             = "LOG_FORMAT"
 	targetRewritesVariables                  = "TARGET_REWRITES"
 	prometheusConfigVariable                 = "PROMETHEUS_CONFIG"
+	gatewayUserAgentVariable                 = "GATEWAY_USER_AGENT"
+	gatewayHeadersCopy                       = "GATEWAY_HEADERS_COPY"
 
 	// Values for LOG_FORMAT environment variable
 	logFormatDefault = "default"
