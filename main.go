@@ -247,7 +247,7 @@ func main() {
 
 	// Create the default HTTP handler
 	httpHandler := FilteredHttpRequestHandler{
-		client:         HTTPClientRequestHandler{client: &http.Client{}},
+		client:         HTTPClientRequestHandler{client: newTargetClient()},
 		allowedOrigins: allowedOrigins,
 		targetRewrites: targetRewrites,
 	}

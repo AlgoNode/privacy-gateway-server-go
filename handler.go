@@ -346,6 +346,15 @@ type HTTPClientRequestHandler struct {
 	client *http.Client
 }
 
+// newTargetClient returns the client used for target requests. It does not follow redirects: the
+// allow list is checked once, before the request, so a redirect could otherwise lead to any host.
+// The 3xx response goes back to the client, which can send a new request that is checked again.
+func newTargetClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func (h HTTPClientRequestHandler) Handle(req *http.Request, metrics Metrics) (*http.Response, error) {
 	return h.client.Do(req)
 }
